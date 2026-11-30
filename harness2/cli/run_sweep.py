@@ -19,11 +19,8 @@ R=4k task-executor rollouts and P=3k improver sessions. `--dry-run` prints the e
 (domain, task) stream and namespaces without creating a Proposer, touching a substrate or
 validating a model setting.
 
-A real run checks the judge before the first rollout, because the namespace records the
-judge model and `harness2-judge` refuses to grade it under a different one: discovering a
-missing judge after the sweep means paying for the sweep twice. The check is offline — a
-judge model must be named and a benchmark that grades in its own environment must have it
-installed — so it catches an unset or unbuilt judge, not one an account cannot serve.
+A real run checks the executor and improver before the first rollout. Optional scoring is
+configured separately by `harness2-judge`.
 
     python3 -m harness2.cli.run_sweep --bench jb --substrate oc --k 2 --split all
     python3 -m harness2.cli.run_sweep --bench wb --subset web --substrate cx \\
@@ -142,7 +139,7 @@ def _main(args: argparse.Namespace) -> int:
     _stream_for(adapter, args)
     from ..preflight import require_ready
 
-    require_ready(adapter, judge=True)
+    require_ready(adapter, judge=False)
 
     runs_root = C.runs_root_for(adapter)
     library_root = C.library_root_for(adapter, args.k, seed=args.seed)

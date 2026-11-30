@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tomllib
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -97,9 +98,32 @@ if VERTEX_PROJECT:
 os.environ.setdefault("GOOGLE_CLOUD_LOCATION", VERTEX_REGION)
 
 
+CODEX_AUTH_MODE = str(env("HARNESS2_CODEX_AUTH_MODE", "api")).strip().lower()
+if CODEX_AUTH_MODE not in {"api", "chatgpt"}:
+    raise ConfigError("HARNESS2_CODEX_AUTH_MODE must be 'api' or 'chatgpt'")
+CODEX_AUTH_FILE = Path(
+    env("HARNESS2_CODEX_AUTH_FILE", Path.home() / ".codex" / "auth.json")
+).expanduser()
+
+
+def _local_codex_model() -> str:
+    """Model selected by the user's normal Codex CLI configuration."""
+    try:
+        data = tomllib.loads((CODEX_AUTH_FILE.parent / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return ""
+    model = data.get("model")
+    return str(model).strip() if model else ""
+
+
 SOLVER_MODEL_OC = env("HARNESS2_SOLVER_MODEL", "")
-SOLVER_MODEL_CX = env("HARNESS2_CODEX_MODEL", SOLVER_MODEL_OC.split("/", 1)[-1])
-IMPROVER_MODEL = env("HARNESS2_IMPROVER_MODEL", SOLVER_MODEL_OC)
+SOLVER_MODEL_CX = env(
+    "HARNESS2_CODEX_MODEL", _local_codex_model() or SOLVER_MODEL_OC.split("/", 1)[-1]
+)
+IMPROVER_MODEL = env(
+    "HARNESS2_IMPROVER_MODEL",
+    SOLVER_MODEL_CX if CODEX_AUTH_MODE == "chatgpt" else SOLVER_MODEL_OC,
+)
 JUDGE_MODEL = env("HARNESS2_JUDGE_MODEL", "")
 
 DEPENDENCY_PINS = {
@@ -172,20 +196,35 @@ WB_MAX_JOBS = {"oc": 1, "cx": 1}
 WB_MAX_TRIALS = {"oc": 2, "cx": 2}
 WB_MODEL_CONNECTION = "local_proxy"
 
-DEFAULT_PROPOSER_CHANNEL = "opencode"
-PROPOSER_MODEL_BY_CHANNEL = {"opencode": IMPROVER_MODEL, "claude_cli": IMPROVER_MODEL}
+DEFAULT_SUBSTRATE = "cx" if CODEX_AUTH_MODE == "chatgpt" else "oc"
+DEFAULT_PROPOSER_CHANNEL = "codex_cli" if CODEX_AUTH_MODE == "chatgpt" else "opencode"
+PROPOSER_MODEL_BY_CHANNEL = {
+    "codex_cli": IMPROVER_MODEL,
+    "opencode": IMPROVER_MODEL,
+    "claude_cli": IMPROVER_MODEL,
+}
 PHASE_WIDTH = 2
 TRANSPORT_ATTEMPTS = 2
 PROPOSER_CONCURRENCY = 2
 
 
 def validate_models(*, judge: bool = False) -> None:
-    require("HARNESS2_SOLVER_MODEL", needed_by="executor rollouts")
-    if "/" not in SOLVER_MODEL_OC or "/" not in IMPROVER_MODEL:
-        raise ConfigError("Executor and improver models must use OpenCode's provider/model syntax")
-    if any(m.startswith("google-vertex") for m in (SOLVER_MODEL_OC, IMPROVER_MODEL)):
-        if not VERTEX_PROJECT:
-            raise ConfigError("Set GOOGLE_CLOUD_PROJECT for Vertex AI")
+    if CODEX_AUTH_MODE == "chatgpt":
+        if not SOLVER_MODEL_CX:
+            raise ConfigError(
+                "Select a model in ~/.codex/config.toml or set HARNESS2_CODEX_MODEL"
+            )
+        if not IMPROVER_MODEL:
+            raise ConfigError("Codex model could not be resolved for internal Harness² sessions")
+    else:
+        require("HARNESS2_SOLVER_MODEL", needed_by="executor rollouts")
+        if "/" not in SOLVER_MODEL_OC or "/" not in IMPROVER_MODEL:
+            raise ConfigError(
+                "Executor and improver models must use OpenCode's provider/model syntax"
+            )
+        if any(m.startswith("google-vertex") for m in (SOLVER_MODEL_OC, IMPROVER_MODEL)):
+            if not VERTEX_PROJECT:
+                raise ConfigError("Set GOOGLE_CLOUD_PROJECT for Vertex AI")
     if judge:
         require("HARNESS2_JUDGE_MODEL", needed_by="benchmark judging")
 

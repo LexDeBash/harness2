@@ -30,7 +30,7 @@ from .tree import SurfaceSpec
 
 ModelId = str
 
-CHANNELS = ("claude_cli", "opencode")
+CHANNELS = ("claude_cli", "codex_cli", "opencode")
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,8 @@ def resolve_channel_model(
             f"claude_cli channel takes a bare Anthropic id "
             f"(e.g. {config.PROPOSER_MODEL_BY_CHANNEL['claude_cli']!r}), got {model!r}"
         )
+    if kind == "codex_cli" and not model.strip():
+        raise ValueError("codex_cli channel needs a model selected by the Codex CLI")
     return ChannelSpec(kind, model, effort=effort, steps=steps, timeout=timeout)
 
 

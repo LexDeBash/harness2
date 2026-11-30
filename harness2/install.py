@@ -192,6 +192,20 @@ def workbuddy_models(*, dry_run=False):
 
 def codex(*, dry_run=False):
     root = config.DEPENDENCIES / "codex"
+    if config.CODEX_AUTH_MODE == "chatgpt":
+        cli = shutil.which("codex")
+        if not cli:
+            raise RuntimeError("Codex CLI is not installed; install it and run `codex login`")
+        if not dry_run:
+            binary = Path(config.CODEX_DIST) / "codex"
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            if binary.is_symlink():
+                binary.unlink()
+            elif binary.exists():
+                raise RuntimeError(f"Refusing to replace unexpected Codex binary: {binary}")
+            binary.symlink_to(Path(cli).resolve())
+        configure_codex(dry_run=dry_run)
+        return
     run(
         ["npm", "install", "--prefix", root, f"@openai/codex@{config.CODEX_VERSION}"],
         dry_run=dry_run,
@@ -234,6 +248,34 @@ CODEX_PROVIDER = "harness2"
 
 
 def configure_codex(*, dry_run=False):
+    if config.CODEX_AUTH_MODE == "chatgpt":
+        if not config.SOLVER_MODEL_CX:
+            raise config.ConfigError(
+                "Select a model in ~/.codex/config.toml or set HARNESS2_CODEX_MODEL"
+            )
+        auth_file = config.CODEX_AUTH_FILE
+        if not auth_file.is_file():
+            raise config.ConfigError(
+                f"Codex login file not found at {auth_file}; sign in with `codex login` first"
+            )
+        body = ""
+        if not dry_run:
+            config.CODEX_HOME_DIR.mkdir(parents=True, exist_ok=True)
+            auth_link = config.CODEX_HOME_DIR / "auth.json"
+            if auth_link.is_symlink():
+                if auth_link.resolve() != auth_file.resolve():
+                    raise RuntimeError(
+                        f"Refusing to replace unexpected Codex auth link: {auth_link}"
+                    )
+            elif auth_link.exists():
+                raise RuntimeError(
+                    f"Refusing to replace existing Codex auth file: {auth_link}"
+                )
+            else:
+                auth_link.symlink_to(auth_file.resolve())
+            (config.CODEX_HOME_DIR / "config.toml").write_text(body, encoding="utf-8")
+        return
+
     config.require("HARNESS2_CODEX_BASE_URL", needed_by="Codex setup")
     body = (
         f"model = {json.dumps(config.SOLVER_MODEL_CX)}\n"
@@ -248,35 +290,43 @@ def configure_codex(*, dry_run=False):
 
 
 def codex_config_error() -> str | None:
-    """Why `CODEX_HOME/config.toml` no longer matches the live Codex configuration.
+    """Why the isolated CODEX_HOME config or local login no longer matches settings.
 
-    `configure_codex` bakes the endpoint and the model into a file that the Codex CLI
-    reads at rollout time, and setup is the only thing that writes it. Nothing else
-    re-reads `HARNESS2_CODEX_BASE_URL` / `HARNESS2_CODEX_MODEL` afterwards, so callers
-    verify the derived file here before a rollout is paid for -- otherwise a changed
-    endpoint is silently ignored and the run contacts the stale one. Returns None when
-    the file agrees with the environment, else a message naming the remedy.
+    Setup writes the model and, in ChatGPT mode, links the signed-in account into the
+    isolated home. Callers verify these derived files before launching the CLI. Returns
+    None when they agree with the current environment, else a message naming the remedy.
     """
     path = config.CODEX_HOME_DIR / "config.toml"
+    if config.CODEX_AUTH_MODE == "chatgpt":
+        auth_link = config.CODEX_HOME_DIR / "auth.json"
+        if not auth_link.is_symlink() or auth_link.resolve() != config.CODEX_AUTH_FILE.resolve():
+            return f"{auth_link} does not point to the local Codex login; {CODEX_CONFIG_REMEDY}"
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except OSError:
-        return (
-            f"CODEX_HOME has no readable config.toml: {path} -- the configured provider "
-            f"block there routes Codex to your Responses endpoint; {CODEX_CONFIG_REMEDY}"
+        purpose = (
+            "local Codex model configuration"
+            if config.CODEX_AUTH_MODE == "chatgpt"
+            else "Responses endpoint provider configuration"
         )
+        return f"CODEX_HOME has no readable config.toml: {path} -- missing {purpose}; {CODEX_CONFIG_REMEDY}"
     except tomllib.TOMLDecodeError as exc:
         return f"{path} is not valid TOML ({exc}); {CODEX_CONFIG_REMEDY}"
-    provider = data.get("model_provider")
-    block = (data.get("model_providers") or {}).get(provider) or {}
-    stale = [
-        f"{key} is {found!r}, configuration says {want!r}"
-        for key, want, found in (
-            ("base_url", config.CODEX_BASE_URL, block.get("base_url")),
-            ("model", config.SOLVER_MODEL_CX, data.get("model")),
-        )
-        if found != want
-    ]
+    if config.CODEX_AUTH_MODE == "chatgpt":
+        if "model_provider" in data:
+            return f"{path} still selects a custom API provider; {CODEX_CONFIG_REMEDY}"
+        stale = []
+    else:
+        provider = data.get("model_provider")
+        block = (data.get("model_providers") or {}).get(provider) or {}
+        stale = [
+            f"{key} is {found!r}, configuration says {want!r}"
+            for key, want, found in (
+                ("base_url", config.CODEX_BASE_URL, block.get("base_url")),
+                ("model", config.SOLVER_MODEL_CX, data.get("model")),
+            )
+            if found != want
+        ]
     if stale:
         return f"{path} is stale ({'; '.join(stale)}); {CODEX_CONFIG_REMEDY}"
     return None

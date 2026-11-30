@@ -14,8 +14,8 @@
 
 """Improver sessions with file access in an isolated context workspace.
 
-OpenCode reads output/answer.md or the final message; the Claude CLI reads the
-final message. Prompts use stdin, and empty replies raise an error.
+OpenCode and Codex read output/answer.md or the final message; the Claude CLI
+reads the final message. Empty replies raise an error.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -93,7 +94,11 @@ class Proposer:
             raise ValueError("Set HARNESS2_IMPROVER_MODEL before starting model sessions")
 
     def env(self) -> dict[str, str]:
-        keep = () if self.spec.kind == "claude_cli" else config.provider_keys(self.spec.model)
+        keep = (
+            ()
+            if self.spec.kind in ("claude_cli", "codex_cli")
+            else config.provider_keys(self.spec.model)
+        )
         e = config.scrub_env(keep=keep)
         if self.spec.kind == "claude_cli":
             e.update(
@@ -103,6 +108,13 @@ class Proposer:
                     "CLOUD_ML_REGION": self.region,
                     "ANTHROPIC_MODEL": self.spec.model,
                 }
+            )
+        elif self.spec.kind == "codex_cli":
+            e["CODEX_HOME"] = str(config.CODEX_HOME_DIR)
+            e["PATH"] = (
+                str(Path(config.CODEX_DIST) / "codex-path")
+                + os.pathsep
+                + e.get("PATH", "")
             )
         else:
             e.update(
@@ -150,9 +162,12 @@ class Proposer:
                 if context_dir and Path(context_dir).is_dir():
                     shutil.copytree(context_dir, tmp / "context", dirs_exist_ok=True)
                 with _SEM if _SEM is not None else contextlib.nullcontext():
-                    text, cost, err = (
-                        self._claude_cli if self.spec.kind == "claude_cli" else self._opencode
-                    )(tmp, mission, system, wall)
+                    session = {
+                        "claude_cli": self._claude_cli,
+                        "codex_cli": self._codex_cli,
+                        "opencode": self._opencode,
+                    }[self.spec.kind]
+                    text, cost, err = session(tmp, mission, system, wall)
                 spent_usd += cost
                 if not text.strip():
                     last = err or "empty reply"
@@ -302,6 +317,58 @@ class Proposer:
             return text, cost, ""
         tail = _strip_oc_banner(p.stderr or "").strip()[-300:]
         return "", cost, f"rc={p.returncode}: {err or tail or 'empty reply'}"
+
+    def _codex_cli(
+        self, cwd: Path, mission: str, system: str, wall: int
+    ) -> tuple[str, float, str]:
+        (cwd / "MISSION.md").write_text(
+            (f"{system}\n\n---\n\n" if system else "") + mission, encoding="utf-8"
+        )
+        out = cwd / "output"
+        out.mkdir(exist_ok=True)
+        prompt = (
+            "Read MISSION.md first. Do what it asks. Reply with the requested output as "
+            "your final message AND save it verbatim to output/answer.md."
+        )
+        binary = Path(config.CODEX_DIST) / "codex"
+        cmd = [
+            str(binary),
+            "exec",
+            prompt,
+            "--model",
+            self.spec.model,
+            "-c",
+            f'model_reasoning_effort="{self.spec.effort}"',
+            "--skip-git-repo-check",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--dangerously-bypass-hook-trust",
+            "--ephemeral",
+            "--json",
+            "-C",
+            str(cwd),
+            "--add-dir",
+            str(cwd),
+        ]
+        p = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=self.env(),
+            stdin=subprocess.DEVNULL,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=wall,
+        )
+        text, err = _codex_stdout(p.stdout)
+        if err:
+            return "", 0.0, err
+        ans = out / "answer.md"
+        if ans.is_file() and ans.read_text(errors="replace").strip():
+            return ans.read_text(errors="replace"), 0.0, ""
+        if text.strip():
+            return text, 0.0, ""
+        tail = (p.stderr or "").strip()[-300:]
+        return "", 0.0, f"rc={p.returncode}: {tail or 'empty reply'}"
 
     def _harvest(self, tmp: Path, sub: str, label: str, cache_key: str = "") -> Path | None:
         """Copy `tmp/<sub>` somewhere durable before the session directory is removed."""
@@ -495,6 +562,45 @@ def _opencode_cost(stdout: str) -> float:
             if isinstance(c, (int, float)):
                 total += float(c)
     return round(total, 6)
+
+
+def _codex_stdout(stdout: str) -> tuple[str, str]:
+    """Fold a `codex exec --json` stream into its final answer and error."""
+    last = ""
+    errors: list[str] = []
+    saw_json = False
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        saw_json = True
+        item = event.get("item")
+        if isinstance(item, dict):
+            if item.get("type") == "agent_message":
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    last = text
+            elif item.get("type") == "error":
+                message = item.get("message")
+                if message:
+                    errors.append(str(message))
+        if event.get("type") in ("turn.failed", "error"):
+            error = event.get("error")
+            if isinstance(error, dict):
+                errors.append(str(error.get("message") or error))
+            elif error:
+                errors.append(str(error))
+    if errors:
+        return "", "; ".join(errors)[-300:]
+    if not saw_json:
+        return (stdout or "").strip(), ""
+    return last, ""
 
 
 def _call_fingerprint(label: str, mission: str, system: str, context_dir: Path | str | None) -> str:

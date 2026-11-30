@@ -979,9 +979,10 @@ class JobBenchAdapter:
                 f"upstream JobBench judge missing at {judge_py}; run scripts/setup_benchmark.py jb"
             )
         if self.substrate.name == "cx":
-            config.require("HARNESS2_CODEX_API_KEY", needed_by="JB codex cells")
-            # The rollout reads the endpoint from CODEX_HOME/config.toml, not from the
-            # environment the substrate preflight just probed; refuse to report ready
+            if config.CODEX_AUTH_MODE == "api":
+                config.require("HARNESS2_CODEX_API_KEY", needed_by="JB codex cells")
+            # The rollout reads its model and provider from CODEX_HOME/config.toml, not
+            # from environment; refuse to report ready
             # for an endpoint the run would never contact.
             stale = codex_config_error()
             if stale is not None:
@@ -1006,12 +1007,6 @@ class JobBenchAdapter:
                 f"JB judge interpreter {py} lacks the extraction deps (pandas, openpyxl, "
                 f"python-docx): {r.stderr.strip()[-300:]} -- {remedy}. Without them the judge "
                 f"grades '[ERROR: ... not available]' text as a real zero."
-            )
-        if not config.JB_JUDGE_API_BASE:
-            print(
-                "  [jb] WARNING: HARNESS2_JUDGE_BASE_URL is empty; rollouts will run "
-                "but judging refuses until it is set (see .env.example)",
-                flush=True,
             )
 
     def _details_candidates(self, task_id: str, label: str) -> tuple[Path | None, Path]:

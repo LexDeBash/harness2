@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Mapping
@@ -205,7 +206,43 @@ class CodexSubstrate:
         )
 
     def preflight(self, *, require_dist: bool = False, require_bridge: bool = False) -> None:
-        """Check the CLI and Responses endpoint, including container configuration."""
+        """Check the Codex CLI and either its local ChatGPT login or API endpoint."""
+        binary = Path(config.CODEX_DIST) / "codex"
+        if not binary.is_file():
+            raise RuntimeError(
+                "Codex is not installed; run scripts/setup_benchmark.py with --substrate cx"
+            )
+        if config.CODEX_AUTH_MODE == "chatgpt":
+            if require_bridge:
+                raise config.ConfigError(
+                    "The local ChatGPT login works with host-run Codex; WorkBuddy's Docker "
+                    "executor requires an API endpoint"
+                )
+            auth_link = config.CODEX_HOME_DIR / "auth.json"
+            if (
+                not auth_link.is_symlink()
+                or auth_link.resolve() != config.CODEX_AUTH_FILE.resolve()
+            ):
+                raise config.ConfigError(
+                    f"{auth_link} is not linked to the signed-in Codex account; rerun setup"
+                )
+            env = {**os.environ, "CODEX_HOME": str(config.CODEX_HOME_DIR)}
+            try:
+                result = subprocess.run(
+                    [str(binary), "login", "status"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise config.ConfigError(f"Could not check the local Codex login: {exc}") from exc
+            if result.returncode != 0:
+                raise config.ConfigError(
+                    "Codex is not signed in under the configured local account; run `codex login`"
+                )
+            return
+
         from urllib.parse import urlparse
 
         config.require("HARNESS2_CODEX_BASE_URL", needed_by="Codex Responses endpoint")
@@ -213,11 +250,6 @@ class CodexSubstrate:
         url = urlparse(config.CODEX_BASE_URL)
         if url.scheme not in ("http", "https") or not url.hostname:
             raise config.ConfigError("HARNESS2_CODEX_BASE_URL must be an HTTP(S) URL")
-        binary = Path(config.CODEX_DIST) / "codex"
-        if not binary.is_file():
-            raise RuntimeError(
-                "Codex is not installed; run scripts/setup_benchmark.py with --substrate cx"
-            )
         if require_bridge and not config.CODEX_CONTAINER_URL:
             raise RuntimeError(
                 "Set HARNESS2_CODEX_CONTAINER_URL to a container-accessible Responses endpoint"

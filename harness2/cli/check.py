@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check one installed benchmark before running adaptation and judging."""
+"""Check one installed Harness² configuration before running adaptation."""
 
 from __future__ import annotations
 
 import argparse
 
+from harness2 import config
 from harness2.cli._common import make_adapter
 from harness2.preflight import check
 
@@ -26,11 +27,14 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bench", choices=("jb", "lab", "wb"), required=True)
     p.add_argument("--subset", choices=("office", "web", "code"))
-    p.add_argument("--substrate", choices=("oc", "cx"), default="oc")
+    p.add_argument("--substrate", choices=("oc", "cx"), default=config.DEFAULT_SUBSTRATE)
+    p.add_argument(
+        "--judge", action="store_true", help="also check optional external scoring configuration"
+    )
     args = p.parse_args(argv)
     try:
         adapter = make_adapter(args.bench, args.subset, args.substrate)
-        errors = check(adapter, judge=True)
+        errors = check(adapter, judge=args.judge)
     except (OSError, RuntimeError, ValueError) as exc:
         errors = [str(exc)]
     for error in errors:

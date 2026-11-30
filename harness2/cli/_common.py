@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from .. import config
 from ..core import library as LIB
 from ..core import schedule as SCHED
 from ..core.spec import BenchmarkAdapter
@@ -102,7 +103,7 @@ def add_cell_args(p: argparse._ActionsContainer) -> None:
     )
     p.add_argument(
         "--substrate",
-        default="oc",
+        default=config.DEFAULT_SUBSTRATE,
         choices=SUBSTRATES,
         help="task-executor substrate: oc (opencode) | cx (codex)",
     )

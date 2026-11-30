@@ -111,7 +111,16 @@ return a nonzero exit status when incomplete.
 
 ## Codex executor
 
-The Codex executor connects to a Responses API endpoint. For Gemini on Vertex
+For a local Codex CLI signed in with a ChatGPT subscription, set
+`HARNESS2_CODEX_AUTH_MODE=chatgpt` in `.env`, then run `harness2-setup jb`. Setup links
+the existing `~/.codex/auth.json` into Harness²'s private Codex home. The executor,
+editors, selector, and reflector all use the model selected in `~/.codex/config.toml`;
+`HARNESS2_CODEX_MODEL` is an optional override. No API key or separate improver model is
+required. Harness² uses the locally installed Codex CLI, so changing its normal model
+selection applies on the next Harness² command. The local ChatGPT login is for host-run
+Codex executors; WorkBuddy runs Codex in Docker and requires the Responses API mode.
+
+The Codex executor can also connect to a Responses API endpoint. For Gemini on Vertex
 AI, the included `harness2-bridge` provides this interface through a local
 LiteLLM server, using the same Application Default Credentials and
 `GOOGLE_CLOUD_PROJECT`.

@@ -156,6 +156,9 @@ changing either. `harness2-check` reports stale configuration until then.
 Codex runs with its sandbox disabled. Review the
 [executor network restrictions](EXPERIMENTS.md#web-access) before evaluation.
 
+To apply lightweight Harness² guidance to ordinary local Codex tasks without running an extra
+model for every prompt, see [Adaptive Codex integration](CODEX_AUTO.md).
+
 ## Network access during setup
 
 Setup downloads dependencies from the following hosts:
